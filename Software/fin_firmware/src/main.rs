@@ -244,7 +244,7 @@ unsafe fn main() -> ! {
     //     }
     // }
 
-    info!("Done checking bad blocks");
+    // info!("Done checking bad blocks");
 
     match flash.erase_block(last_page) {
         Ok(_) => (),
@@ -256,36 +256,38 @@ unsafe fn main() -> ! {
     }
 
     loop {
-        info!("ADC data: {:?}", adc.read_adc_data().unwrap());
+        let data = adc.read_adc_data().unwrap(); 
+        let t = timer.now().as_millis();
+        println!("g1:{}:{}", t, data[1]);
+        println!("g2:{}:{}", t, data[2]);
+        // set_spi_mode(MODE_0);
 
-        set_spi_mode(MODE_0);
+        // #[cfg(not(feature = "prototype"))]
+        // {
+        //     info!("ADXL 1: 0x{:x}", adxl1.read_register(0x0));
+        //     info!("ADXL 2: 0x{:x}", adxl2.read_register(0x0));
+        // }
 
-        #[cfg(not(feature = "prototype"))]
-        {
-            info!("ADXL 1: 0x{:x}", adxl1.read_register(0x0));
-            info!("ADXL 2: 0x{:x}", adxl2.read_register(0x0));
-        }
+        // set_spi_mode(MODE_1);
 
-        set_spi_mode(MODE_1);
+        // let flash_id = flash.get_id();
+        // info!("Flash ID: {:x}, {:x}", flash_id[0], flash_id[1]);
+        // info!(
+        //     "Flash status: {:08b} {:08b} {:08b}",
+        //     flash.read_status_register(WinbondStatusReg::One),
+        //     flash.read_status_register(WinbondStatusReg::Two),
+        //     flash.read_status_register(WinbondStatusReg::Three)
+        // );
 
-        let flash_id = flash.get_id();
-        info!("Flash ID: {:x}, {:x}", flash_id[0], flash_id[1]);
-        info!(
-            "Flash status: {:08b} {:08b} {:08b}",
-            flash.read_status_register(WinbondStatusReg::One),
-            flash.read_status_register(WinbondStatusReg::Two),
-            flash.read_status_register(WinbondStatusReg::Three)
-        );
+        // let read_data = flash.read_page(last_page);
+        // if read_data != write_data {
+        //     error!("Bad data in page: {:x}", read_data);
+        // } else {
+        //     info!("Flash read successful");
+        // }
 
-        let read_data = flash.read_page(last_page);
-        if read_data != write_data {
-            error!("Bad data in page: {:x}", read_data);
-        } else {
-            info!("Flash read successful");
-        }
-
-        led.toggle();
-        delay_ms(500, ahb_freq);
+        // led.toggle();
+        //delay_ms(500, ahb_freq);
 
         // while !uart_regs.isr().read().rxne().bit_is_set(){}
 

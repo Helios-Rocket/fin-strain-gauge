@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/cbscott/fin-strain-gauge/Software/stm_firmware_c++/build/Release/cmake_install.cmake",
+		"/home/cbscott/fin-strain-gauge/Software/stm_firmware_c++/build/Release/cmake/stm32cubemx/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
