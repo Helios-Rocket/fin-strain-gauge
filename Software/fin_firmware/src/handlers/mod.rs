@@ -11,9 +11,10 @@ use crate::flash::{self, WinbondFlash};
 use crate::statemachine::FinState;
 use crate::{
     ADC_ERROR_COUNT, COMMAND_READY, LAST_ADC_ERROR, LAST_WINBOND_ERROR, PULSE_READY, RX_BUF,
-    RX_LEN, UART, WINBOND_ERROR_COUNT,
+    RX_LEN, SPI, UART, WINBOND_ERROR_COUNT,
 };
 use core::ops::Deref;
+use embedded_hal::spi::{MODE_0, MODE_1, Mode};
 use hal::{
     delay_ms,
     flash::{Bank, Flash},
@@ -23,9 +24,12 @@ use hal::{
 };
 use shared::errors::{AdcError, WinbondFlashError};
 use shared::fin_commands::FinCommands;
+use crate::adxl::ADXL;
 
 pub struct StateHandler {
     adc: ADC,
+    adxl1: ADXL, 
+    adxl2: ADXL, 
     winbond_flash: WinbondFlash,
     internal_flash: Flash,
     timer: Timer<TIM1>,
@@ -41,6 +45,8 @@ pub struct StateHandler {
 impl StateHandler {
     pub fn new(
         adc: ADC,
+        adxl1: ADXL, 
+        adxl2: ADXL, 
         winbond_flash: WinbondFlash,
         internal_flash: Flash,
         mut timer: Timer<TIM1>,
@@ -70,6 +76,8 @@ impl StateHandler {
         (
             Self {
                 adc,
+                adxl1, 
+                adxl2,
                 winbond_flash,
                 internal_flash,
                 timer,
@@ -168,6 +176,15 @@ impl StateHandler {
     }
 
     pub fn handle_record_data(&mut self) -> Option<FinState> {
+
+        // Add interrupts for ADC DRDY
+
+        // Once ADC is read, read ADC data and add to buffer (with padding)
+
+        // Once page buffer full write page to flash
+
+        // What happens if ADC/ADXL interrupt fires while writing to flash? 
+
         //println!("Entered Record Data Handler");
         //TODO: Does this if statement need to be here if wait for pulse sets the interrupt for rising edge?
         if PULSE_READY.swap(false, Ordering::AcqRel) {
@@ -176,18 +193,29 @@ impl StateHandler {
             }
         }
 
+        // Set SPI mode and read adxl data 
+        self.set_spi_mode(MODE_0);
+        #[cfg(not(feature = "prototype"))]
+        {
+            // TODO: Make sure we line up the most recent adxl data with the adc data  
+            let mut adxl1_dat = self.adxl1.read_register(0x0);
+            let mut adxl2_dat = self.adxl2.read_register(0x0);
+        }
+        self.set_spi_mode(MODE_1);
+
+        // Record sample time
+        self.record_buf[self.record_idx] = self
+            .timer
+            .elapsed(self.recording_start.unwrap())
+            .as_millis() as u32;
+        self.record_idx += 1;
+
+        // REcord ADXL Reading 
+
         // FIXME: Add data rate limit to adc read
         match self.adc.read_adc_data() {
             Ok(samples) => {
-                // Record sample time
-
-                self.record_buf[self.record_idx] = self
-                    .timer
-                    .elapsed(self.recording_start.unwrap())
-                    .as_millis() as u32;
-                self.record_idx += 1;
-
-                //println!("ADC Reading: {}", samples);
+                //info!("ADC Reading: {}", samples);
 
                 // Record Sample
                 for channel in samples {
@@ -199,7 +227,7 @@ impl StateHandler {
 
                     if self.record_idx == self.record_buf.len() {
                         println!("Writing to Flash");
-                        // match self.winbond_flash.write_page(self.record_buf) {
+                        // match self.winbond_flash.write_page(self.record_buf, self.page) {
                         //     Ok(()) => {
                         //         self.record_idx = 0;
                         //         self.page += 1;
@@ -299,5 +327,20 @@ impl StateHandler {
             uart.write(&[0xFFu8]).unwrap();
         });
         Some(FinState::WaitForCommand)
+    }
+
+    pub fn set_spi_mode(&mut self, new_mode: Mode) {
+        critical_section::with(|cs| {
+            access_global!(SPI, spi, cs);
+            spi.disable().unwrap();
+            spi.regs.cr1().modify(|_, w| {
+                w.cpol()
+                    .bit(new_mode.polarity as u8 != 0)
+                    .cpha()
+                    .bit(new_mode.phase as u8 != 0)
+                    .spe()
+                    .bit(true)
+            });
+        });
     }
 }

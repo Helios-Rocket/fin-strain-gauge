@@ -69,7 +69,7 @@ impl WinbondFlash {
         regs.dcr().modify(|_, w| w.fsize().set(fsize as u8));
 
         // Set the CLK speed
-        regs.cr().modify(|_, w| w.prescaler().set(79));
+        regs.cr().modify(|_, w| w.prescaler().set(0)); // TODO: ensure correct prescaler 
 
         // Enable the QUADSPI peripheral
         regs.cr().modify(|_, w| w.en().enabled());

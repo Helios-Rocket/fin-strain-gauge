@@ -51,6 +51,7 @@ mod statemachine;
 
 pub static COMMAND_READY: AtomicBool = AtomicBool::new(false);
 pub static PULSE_READY: AtomicBool = AtomicBool::new(false);
+pub static ADC_DATA_READY: AtomicBool = AtomicBool::new(false);
 
 // Filled in one byte at a time by the USART3 RXNE interrupt. `RX_LEN` is how many
 // bytes have landed since the last Idle-line event; the Idle interrupt snapshots
@@ -73,20 +74,20 @@ type SensorSpi = SPI1;
 
 make_globals!((UART, Usart<USART3>), (SPI, Spi<SensorSpi>));
 
-fn set_spi_mode(new_mode: Mode) {
-    critical_section::with(|cs| {
-        access_global!(SPI, spi, cs);
-        spi.disable().unwrap();
-        spi.regs.cr1().modify(|_, w| {
-            w.cpol()
-                .bit(new_mode.polarity as u8 != 0)
-                .cpha()
-                .bit(new_mode.phase as u8 != 0)
-                .spe()
-                .bit(true)
-        });
-    });
-}
+// fn set_spi_mode(new_mode: Mode) {
+//     critical_section::with(|cs| {
+//         access_global!(SPI, spi, cs);
+//         spi.disable().unwrap();
+//         spi.regs.cr1().modify(|_, w| {
+//             w.cpol()
+//                 .bit(new_mode.polarity as u8 != 0)
+//                 .cpha()
+//                 .bit(new_mode.phase as u8 != 0)
+//                 .spe()
+//                 .bit(true)
+//         });
+//     });
+// }
 
 #[cortex_m_rt::entry]
 unsafe fn main() -> ! {
@@ -106,26 +107,16 @@ unsafe fn main() -> ! {
     hal::debug_workaround();
 
     let ahb_freq = clock_cfg.apb1();
-    // println!("{}", ahb_freq);
-    // cfg_if::cfg_if! {
-    //     if #[cfg(feature = "prototype")] {
-    //         let mut led = Pin::new(Port::B, 5, PinMode::Output);
-    //     } else {
-    //         let mut led = Pin::new(Port::A, 8, PinMode::Output);
-    //     }
-    // }
-    // led.set_high();
-
-    // loop {
-    //     delay_ms(500, ahb_freq);
-    //     info!("Toggle");
-    //     led.toggle();
-    // }
+    // info!("{}", ahb_freq);
+    cfg_if::cfg_if! {
+        if #[cfg(feature = "prototype")] {
+            let mut led = Pin::new(Port::B, 5, PinMode::Output);
+        } else {
+            let mut led = Pin::new(Port::A, 8, PinMode::Output);
+        }
+    }
 
     // Setup SPI
-    // CS for ADC, figure out how to handle
-    // let mut cs_pin = Pin::new(Port::B, 12, PinMode::Output);
-    // cs_pin.set_high();
     #[cfg(feature = "prototype")]
     {
         let _sck = Pin::new(Port::B, 13, PinMode::Alt(5));
@@ -205,71 +196,54 @@ unsafe fn main() -> ! {
     let timer_start = timer.now();
     println!("Timer Start: {}", timer_start.as_nanos());
 
-    // let (mut handler, mut state) =
-    // StateHandler::new(adc, flash, internal_flash, timer, timer_start, pb10, pb11);
+    //let (mut handler, mut state) = StateHandler::new(adc, adxl1, adxl2, flash, internal_flash, timer, timer_start, pb10, pb11);
 
-    //========= Old Flash stuff =========================
-    // Check if block bad
-    // // flash.is_block_bad(0);
-    // println!("Done checking bad blocks");
-    // // let data = [0xAAAAAAAAu32; 512];
-    // // flash.write_page(data);
-    // // println!("Done writing first page");#[repr(
-    //===================================================
-
-    //println!("Starting Flight routine");
+    // info!("Starting Flight routine");
     // info!("Erasing the Flash");
     // handler.handle_erase_flash();
 
-    cfg_if::cfg_if! {
-        if #[cfg(feature = "prototype")] {
-            let mut led = Pin::new(Port::B, 5, PinMode::Output);
-        } else {
-            let mut led = Pin::new(Port::A, 8, PinMode::Output);
-        }
-    }
     led.set_high();
 
-    let mut write_data = [0u8; 2048];
-    for i in 0..write_data.len() {
-        write_data[i] = i as u8;
-    }
-
+    // FLASH TEST========================================
+    // let mut write_data = [0u8; 2048];
+    // for i in 0..write_data.len() {
+    //     write_data[i] = i as u8;
+    // }
     // let last_page = 131070u32;
-    let last_page = 127u32;
-
+    // let last_page = 127u32; // This was the one used 
     // for i in 0..2048 {
     //     if flash.is_block_bad(i) {
     //         error!("Bad block: {}", i);
     //     }
     // }
-
     // info!("Done checking bad blocks");
-
-    match flash.erase_block(last_page) {
-        Ok(_) => (),
-        Err(_) => error!("Failed to erase flash"),
-    }
-    match flash.write_page(write_data, last_page) {
-        Ok(_) => (),
-        Err(_) => error!("Failed to write to flash"),
-    }
+    // match flash.erase_block(last_page) {
+    //     Ok(_) => (),
+    //     Err(_) => error!("Failed to erase flash"),
+    // }
+    // match flash.write_page(write_data, last_page) {
+    //     Ok(_) => (),
+    //     Err(_) => error!("Failed to write to flash"),
+    // }
+    //======================================================
 
     loop {
+
+        // Strain Gauge Test ============================
         let data = adc.read_adc_data().unwrap(); 
         let t = timer.now().as_millis();
         println!("g1:{}:{}", t, data[1]);
         println!("g2:{}:{}", t, data[2]);
-        // set_spi_mode(MODE_0);
+        //===============================================
 
+        // Fin Working Test  ==============================
+        // set_spi_mode(MODE_0);
         // #[cfg(not(feature = "prototype"))]
         // {
         //     info!("ADXL 1: 0x{:x}", adxl1.read_register(0x0));
         //     info!("ADXL 2: 0x{:x}", adxl2.read_register(0x0));
         // }
-
         // set_spi_mode(MODE_1);
-
         // let flash_id = flash.get_id();
         // info!("Flash ID: {:x}, {:x}", flash_id[0], flash_id[1]);
         // info!(
@@ -278,57 +252,43 @@ unsafe fn main() -> ! {
         //     flash.read_status_register(WinbondStatusReg::Two),
         //     flash.read_status_register(WinbondStatusReg::Three)
         // );
-
         // let read_data = flash.read_page(last_page);
         // if read_data != write_data {
         //     error!("Bad data in page: {:x}", read_data);
         // } else {
         //     info!("Flash read successful");
         // }
-
         // led.toggle();
         //delay_ms(500, ahb_freq);
+        //==================================================
 
+        // UART Testing=====================================
         // while !uart_regs.isr().read().rxne().bit_is_set(){}
-
         // println!("UART isr reading: {:b}", uart_regs.isr().read().bits());
-
         // println!("UART Reading: {:x}", uart_regs.rdr().read().rdr().bits());
-
         // println!("UART isr reading: {:b}", uart_regs.isr().read().bits());
-
         // critical_section::with(|cs| {
         //     access_global!(UART, uart, cs);
         //     uart.write(b"A").unwrap();
         //     println!("Sending UART Msg");
         // });
         // delay_ms(2000, ahb_freq);
-
         // led_pin.toggle();
         // delay_ms(1000, ahb_freq);
-
-        // println!(
-        //     "Flash Status Regs {:08b} {:08b} {:08b}",
-        //     flash.read_status_register(WinbondStatusReg::One),
-        //     flash.read_status_register(WinbondStatusReg::Two),
-        //     flash.read_status_register(WinbondStatusReg::Three)
-        // );
-
         //===============================================================
 
         // Flight routine
-
-        //     let next_state = match state {
-        //         FinState::WaitForCommand => handler.handle_wait_for_command(),
-        //         FinState::WaitForRecordPulse => handler.handle_wait_for_pulse(),
-        //         FinState::RecordData => handler.handle_record_data(),
-        //         FinState::StopRecord => handler.handle_stop_recording(),
-        //         FinState::EraseFlash => handler.handle_erase_flash(),
-        //         FinState::SendStatus => handler.handle_status_cmd(),
-        //     };
-        //     if let Some(next_state) = next_state {
-        //         state = next_state;
-        //     }
+            // let next_state = match state {
+            //     FinState::WaitForCommand => handler.handle_wait_for_command(),
+            //     FinState::WaitForRecordPulse => handler.handle_wait_for_pulse(),
+            //     FinState::RecordData => handler.handle_record_data(),
+            //     FinState::StopRecord => handler.handle_stop_recording(),
+            //     FinState::EraseFlash => handler.handle_erase_flash(),
+            //     FinState::SendStatus => handler.handle_status_cmd(),
+            // };
+            // if let Some(next_state) = next_state {
+            //     state = next_state;
+            // }
     }
 }
 
@@ -337,6 +297,10 @@ fn EXTI15_10() {
     gpio::clear_exti_interrupt(11);
     PULSE_READY.store(true, Ordering::Release);
 }
+
+// fn EXTI15_10(){
+//     gpio::clear_exti_interrupt()
+// }
 
 #[interrupt]
 fn USART3() {
