@@ -5,7 +5,7 @@ mod adc_consts;
 
 use adc_consts::*;
 pub use adc_consts::{AdcChannel, registers::gain::Gain};
-use defmt::{info, println, warn};
+use defmt::{info, warn};
 use embedded_hal::spi::MODE_1;
 use hal::{
     access_global,
@@ -32,19 +32,12 @@ pub struct ADC {
 
 impl ADC {
     pub fn new(tim2_reg: TIM2, clk_config: &Clocks) -> Self {
-        println!("New ADC");
+        info!("New ADC");
 
-        let (mut rst_pin, mut cs_pin) = if cfg!(feature = "prototype") {
-            (
-                Pin::new(Port::B, 9, PinMode::Output),
-                Pin::new(Port::B, 12, PinMode::Output),
-            )
-        } else {
-            (
-                Pin::new(Port::B, 4, PinMode::Output),
-                Pin::new(Port::A, 4, PinMode::Output),
-            )
-        };
+        let (mut rst_pin, mut cs_pin) = (
+            Pin::new(Port::B, 4, PinMode::Output),
+            Pin::new(Port::A, 4, PinMode::Output),
+        );
 
         rst_pin.set_low(); // Make sure ADC is stopped during setup
         cs_pin.set_high(); //FIXME: Figure out where to move this, maybe make adc and adxl pins globals? 
@@ -160,8 +153,8 @@ impl ADC {
     }
 
     // Get all adc channel values in volts for a single fin
-    pub fn read_adc_data(&mut self) -> Result<[f64; 3], AdcError> {
-        //println!("Before");
+    pub fn read_adc_data(&mut self) -> Result<[u8; 15], AdcError> {
+        //info!("Before");
         self.assert_cs();
 
         let mut buf = [0_u8; 15];
@@ -171,13 +164,13 @@ impl ADC {
             spi.transfer(&mut buf).expect("Spi Transfer Failed!");
         });
 
-        //println!("Buffer {}", buf);
+        //info!("Buffer {}", buf);
 
         self.unassert_cs();
 
         self.crc16.reset();
         self.crc16.digest(&buf);
-        //println!("After");
+        //info!("After");
 
         // info!("{:02x}{:02x}{:02x}", buf[0], buf[1], buf[2]);
         // info!("{:02x}{:02x}{:02x}", buf[3], buf[4], buf[5]);
@@ -186,24 +179,11 @@ impl ADC {
         // info!("{:02x}{:02x}{:02x}", buf[12], buf[13], buf[14]);
 
         let rem = self.crc16.get_crc() as u16;
-        //println!("CRC Error{}", rem);
+        //info!("CRC Error{}", rem);
         if rem != 0 {
             Err(AdcError::CRC)
         } else {
-            Ok([
-                convert_adc2volts(
-                    ((buf[3] as i32) << 24 | (buf[4] as i32) << 16 | (buf[5] as i32) << 8) >> 8,
-                    self.gains[AdcChannel::CH0 as usize],
-                ),
-                convert_adc2volts(
-                    ((buf[6] as i32) << 24 | (buf[7] as i32) << 16 | (buf[8] as i32) << 8) >> 8,
-                    self.gains[AdcChannel::CH1 as usize],
-                ),
-                convert_adc2volts(
-                    ((buf[9] as i32) << 24 | (buf[10] as i32) << 16 | (buf[11] as i32) << 8) >> 8,
-                    self.gains[AdcChannel::CH2 as usize],
-                ),
-            ])
+            Ok(buf)
         }
     }
 

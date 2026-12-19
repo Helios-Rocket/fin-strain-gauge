@@ -6,7 +6,7 @@
 // Has a self test mode, ignore for now but good to know
 // consider filters- may be useful for noise given the application, consider status and error handling
 
-use defmt::println;
+use defmt::{info}; 
 use embedded_hal::spi::{self, Mode};
 use hal::{access_global, clocks::Clocks, delay_ms, delay_us, gpio::Pin};
 
@@ -21,7 +21,7 @@ pub struct ADXL {
 impl ADXL {
     /// Set cs_pin high before doing any SPI transfers on the bus
     pub fn new(clk_config: &Clocks, mut cs_pin: Pin) -> Self {
-        println!("New ADXL!");
+        info!("New ADXL!");
 
         // Needs to be passed in since there are two accelerometers
         cs_pin.set_high();

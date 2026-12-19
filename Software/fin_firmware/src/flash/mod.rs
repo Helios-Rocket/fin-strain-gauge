@@ -1,5 +1,5 @@
 use cortex_m::asm::nop;
-use defmt::{info, println, warn};
+use defmt::{info, warn};
 use hal::{
     clocks::Clocks,
     delay_ms, delay_us,
@@ -12,10 +12,6 @@ use shared::winbond_flash::{WinbondInstruction, WinbondStatusReg};
 
 pub const BYTES_PER_PAGE: usize = 2048;
 pub const PAGES_PER_BLOCK: u32 = 64;
-
-#[cfg(feature = "prototype")]
-pub const BLOCKS_IN_FLASH: u32 = 512;
-#[cfg(not(feature = "prototype"))]
 pub const BLOCKS_IN_FLASH: u32 = 2048;
 
 pub const FLASH_SIZE_BYTES: u32 = BLOCKS_IN_FLASH * PAGES_PER_BLOCK * BYTES_PER_PAGE as u32;
@@ -29,7 +25,7 @@ pub struct WinbondFlash {
 
 impl WinbondFlash {
     pub fn new(rcc: &mut RCC, regs: QUADSPI, clk_config: &Clocks) -> Self {
-        println!("New Flash!");
+        info!("New Flash!");
 
         let clk_freq = clk_config.apb1();
 
@@ -69,7 +65,7 @@ impl WinbondFlash {
         regs.dcr().modify(|_, w| w.fsize().set(fsize as u8));
 
         // Set the CLK speed
-        regs.cr().modify(|_, w| w.prescaler().set(79));
+        regs.cr().modify(|_, w| w.prescaler().set(0)); // TODO: ensure correct prescaler 
 
         // Enable the QUADSPI peripheral
         regs.cr().modify(|_, w| w.en().enabled());
