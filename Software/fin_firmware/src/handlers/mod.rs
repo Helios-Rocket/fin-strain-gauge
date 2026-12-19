@@ -1,17 +1,18 @@
 use core::ptr::copy;
 use core::sync::atomic::Ordering;
-use defmt::{error, info, println};
+use defmt::{error, info};
 use embedded_io::Write;
 use hal::access_global;
 use hal::instant::Instant;
 use hal::pac::TIM1;
 
 use crate::adc::{self, ADC};
+use crate::adxl::ADXL;
 use crate::flash::{self, WinbondFlash};
 use crate::statemachine::FinState;
 use crate::{
-    ADC_ERROR_COUNT, COMMAND_READY, LAST_ADC_ERROR, LAST_WINBOND_ERROR, PULSE_READY, RX_BUF,
-    RX_LEN, SPI, UART, WINBOND_ERROR_COUNT,
+    ADC_DATA_READY, ADC_ERROR_COUNT, COMMAND_READY, LAST_ADC_ERROR, LAST_WINBOND_ERROR,
+    PULSE_READY, RX_BUF, RX_LEN, SPI, UART, WINBOND_ERROR_COUNT,
 };
 use core::ops::Deref;
 use embedded_hal::spi::{MODE_0, MODE_1, Mode};
@@ -24,20 +25,19 @@ use hal::{
 };
 use shared::errors::{AdcError, WinbondFlashError};
 use shared::fin_commands::FinCommands;
-use crate::adxl::ADXL;
 
 pub struct StateHandler {
     adc: ADC,
-    adxl1: ADXL, 
-    adxl2: ADXL, 
+    adxl1: ADXL,
+    adxl2: ADXL,
     winbond_flash: WinbondFlash,
     internal_flash: Flash,
     timer: Timer<TIM1>,
     timer_start: Instant,
     recording_start: Option<Instant>,
-    pb10: Pin,
-    pb11: Pin,
-    record_buf: [u32; 512],
+    tx: Pin,
+    rx: Pin,
+    record_buf: [u8; 2048],
     record_idx: usize,
     page: u32,
 }
@@ -45,16 +45,16 @@ pub struct StateHandler {
 impl StateHandler {
     pub fn new(
         adc: ADC,
-        adxl1: ADXL, 
-        adxl2: ADXL, 
+        adxl1: ADXL,
+        adxl2: ADXL,
         winbond_flash: WinbondFlash,
         internal_flash: Flash,
         mut timer: Timer<TIM1>,
         timer_start: Instant,
-        pb10: Pin,
-        pb11: Pin,
+        tx: Pin,
+        rx: Pin,
     ) -> (Self, FinState) {
-        let page = if pb11.is_low() {
+        let page = if rx.is_low() {
             let mut meta = [0u8; 4];
             internal_flash.read(Bank::B1, 31, 0, &mut meta);
             u32::from_ne_bytes(meta[0..4].try_into().unwrap())
@@ -62,12 +62,8 @@ impl StateHandler {
             0
         };
 
-        let recording_start = if pb11.is_low() {
-            Some(timer.now())
-        } else {
-            None
-        };
-        let state = if pb11.is_low() {
+        let recording_start = if rx.is_low() { Some(timer.now()) } else { None };
+        let state = if rx.is_low() {
             FinState::RecordData
         } else {
             FinState::WaitForCommand
@@ -76,16 +72,16 @@ impl StateHandler {
         (
             Self {
                 adc,
-                adxl1, 
+                adxl1,
                 adxl2,
                 winbond_flash,
                 internal_flash,
                 timer,
                 timer_start,
                 recording_start,
-                pb10,
-                pb11,
-                record_buf: [0u32; 512],
+                tx,
+                rx,
+                record_buf: [0u8; 2048],
                 record_idx: 0,
                 page,
             },
@@ -107,7 +103,7 @@ impl StateHandler {
     }
 
     pub fn handle_wait_for_command(&mut self) -> Option<FinState> {
-        println!("Entered Wait for Command Handler");
+        info!("Entered Wait for Command Handler");
 
         // Make sure reception is armed and we're not carrying over a stale partial
         // count from a previous state (e.g. WaitForPulse disables these).
@@ -126,8 +122,8 @@ impl StateHandler {
         // out the completed frame it assembled.
         let command = critical_section::with(|cs| RX_BUF.borrow(cs).get());
 
-        println!("Received Command: {}", command);
-        //println!("Received Command: {}", command[3]);
+        info!("Received Command: {}", command);
+        //info!("Received Command: {}", command[3]);
 
         if &command[0..3] == b"FIN" {
             match FinCommands::try_from(command[3]).unwrap() {
@@ -142,7 +138,7 @@ impl StateHandler {
     }
 
     pub fn handle_wait_for_pulse(&mut self) -> Option<FinState> {
-        println!("Entered wait for pulse handler");
+        info!("Entered wait for pulse handler");
 
         // Send ready to esp
         critical_section::with(|cs| {
@@ -159,16 +155,16 @@ impl StateHandler {
             uart.disable_interrupt(UsartInterrupt::Idle);
             uart.disable_interrupt(UsartInterrupt::ReadNotEmpty);
         });
-        self.pb10.mode(PinMode::Output);
-        self.pb11.mode(PinMode::Input);
-        self.pb11.enable_interrupt(Edge::Falling);
+        self.tx.mode(PinMode::Output);
+        self.rx.mode(PinMode::Input);
+        self.rx.enable_interrupt(Edge::Falling);
 
         while !PULSE_READY.swap(false, Ordering::AcqRel) {
             cortex_m::asm::wfi();
         }
 
-        self.pb11.clear_interrupt();
-        self.pb11.enable_interrupt(Edge::Rising);
+        self.rx.clear_interrupt();
+        self.rx.enable_interrupt(Edge::Rising);
 
         self.recording_start = Some(self.timer.now());
 
@@ -176,94 +172,98 @@ impl StateHandler {
     }
 
     pub fn handle_record_data(&mut self) -> Option<FinState> {
-
-        // Add interrupts for ADC DRDY
-
-        // Once ADC is read, read ADC data and add to buffer (with padding)
-
-        // Once page buffer full write page to flash
-
-        // What happens if ADC/ADXL interrupt fires while writing to flash? 
-
-        //println!("Entered Record Data Handler");
+        //info!("Entered Record Data Handler");
         //TODO: Does this if statement need to be here if wait for pulse sets the interrupt for rising edge?
         if PULSE_READY.swap(false, Ordering::AcqRel) {
-            if self.pb11.is_high() {
-                return Some(FinState::StopRecord);
-            }
+            return Some(FinState::StopRecord);
         }
 
-        // Set SPI mode and read adxl data 
-        self.set_spi_mode(MODE_0);
-        #[cfg(not(feature = "prototype"))]
-        {
-            // TODO: Make sure we line up the most recent adxl data with the adc data  
-            let mut adxl1_dat = self.adxl1.read_register(0x0);
-            let mut adxl2_dat = self.adxl2.read_register(0x0);
-        }
-        self.set_spi_mode(MODE_1);
+        // If ADC data is ready
+        if ADC_DATA_READY.swap(false, Ordering::AcqRel) {
+            // Record sample time TODO: Make sure buffer length is correct and has 184 bits of padding
+            self.record_buf[self.record_idx..self.record_idx + 4].copy_from_slice(
+                &(self
+                    .timer
+                    .elapsed(self.recording_start.unwrap())
+                    .as_millis() as u32)
+                    .to_le_bytes(),
+            );
+            self.record_idx += 4;
 
-        // Record sample time
-        self.record_buf[self.record_idx] = self
-            .timer
-            .elapsed(self.recording_start.unwrap())
-            .as_millis() as u32;
-        self.record_idx += 1;
+            match self.adc.read_adc_data() {
+                Ok(samples) => {
+                    //info!("ADC Reading: {}", samples);
 
-        // REcord ADXL Reading 
-
-        // FIXME: Add data rate limit to adc read
-        match self.adc.read_adc_data() {
-            Ok(samples) => {
-                //info!("ADC Reading: {}", samples);
-
-                // Record Sample
-                for channel in samples {
-                    // Record time as well?
-                    self.record_buf[self.record_idx] = (channel as f32).to_bits();
-                    self.record_idx += 1;
-                    // println!("Idx: {}", self.record_idx);
-                    // println!("Buff: {}", self.record_buf);
-
-                    if self.record_idx == self.record_buf.len() {
-                        println!("Writing to Flash");
-                        // match self.winbond_flash.write_page(self.record_buf, self.page) {
-                        //     Ok(()) => {
-                        //         self.record_idx = 0;
-                        //         self.page += 1;
-                        //         println!("Wrote to Flash");
-                        //         if self.page % 10 == 0 {
-                        //             self.persist_status();
-                        //         }
-                        //         self.pb10.toggle();
-                        //     }
-
-                        //     Err(e) => {
-                        //         critical_section::with(|cs| {
-                        //             let count = ADC_ERROR_COUNT.borrow(cs).get();
-                        //             WINBOND_ERROR_COUNT.borrow(cs).set(count + 1);
-                        //             LAST_WINBOND_ERROR.borrow(cs).set(Some(e))
-                        //         });
-                        //     }
-                        // } // TODO: Have this return a write error if failure
-                    }
+                    // Record Sample
+                    self.record_buf[self.record_idx..self.record_idx + 15]
+                        .copy_from_slice(&samples);
+                    self.record_idx += 15;
+                    // info!("Idx: {}", self.record_idx);
+                    // info!("Buff: {}", self.record_buf);
                 }
-                None
+
+                Err(e) => {
+                    self.record_buf[self.record_idx..self.record_idx + 15]
+                        .copy_from_slice(&[0_u8; 15]);
+                    self.record_idx += 15;
+                    critical_section::with(|cs| {
+                        let count = ADC_ERROR_COUNT.borrow(cs).get();
+                        ADC_ERROR_COUNT.borrow(cs).set(count + 1);
+                        LAST_ADC_ERROR.borrow(cs).set(Some(e))
+                    });
+                }
             }
 
-            Err(e) => {
-                critical_section::with(|cs| {
-                    let count = ADC_ERROR_COUNT.borrow(cs).get();
-                    ADC_ERROR_COUNT.borrow(cs).set(count + 1);
-                    LAST_ADC_ERROR.borrow(cs).set(Some(e))
-                });
-                None
+            // Set SPI mode and read adxl data
+            self.set_spi_mode(MODE_0);
+            let mut adxl1_dat = self.adxl1.read_accel_registers();
+            let mut adxl2_dat = self.adxl2.read_accel_registers();
+            self.set_spi_mode(MODE_1);
+
+            // Put ADXL data in flash
+            self.record_buf[self.record_idx..self.record_idx + 6].copy_from_slice(
+                adxl1_dat
+                    .map(u16::to_le_bytes)
+                    .as_flattened()
+            );
+            self.record_idx += 6;
+
+            self.record_buf[self.record_idx..self.record_idx + 6].copy_from_slice(
+                adxl2_dat
+                    .map(u16::to_le_bytes)
+                    .as_flattened()
+            );
+            self.record_idx += 6;
+
+            // Once pae buffer full write page to flash
+            if self.record_idx == self.record_buf.len() - 23{
+                info!("Writing to Flash");
+                match self.winbond_flash.write_page(self.record_buf, self.page) {
+                    Ok(()) => {
+                        self.record_idx = 0;
+                        self.page += 1;
+                        info!("Wrote to Flash");
+                        if self.page % 10 == 0 {
+                            self.persist_status();
+                        }
+                        self.tx.toggle();
+                    }
+
+                    Err(e) => {
+                        critical_section::with(|cs| {
+                            let count = ADC_ERROR_COUNT.borrow(cs).get();
+                            WINBOND_ERROR_COUNT.borrow(cs).set(count + 1);
+                            LAST_WINBOND_ERROR.borrow(cs).set(Some(e))
+                        });
+                    }
+                } 
             }
         }
+        None
     }
 
     pub fn handle_stop_recording(&mut self) -> Option<FinState> {
-        println!("Stop recording handler entered");
+        info!("Stop recording handler entered");
         // Finish recording final buffer
         // self.winbond_flash.write_page(self.record_buf);
         self.page += 1;
@@ -275,7 +275,7 @@ impl StateHandler {
     }
 
     pub fn handle_erase_flash(&mut self) -> Option<FinState> {
-        println!("Erase flash handler entered");
+        info!("Erase flash handler entered");
         match self.winbond_flash.erase_chip() {
             Ok(()) => {
                 critical_section::with(|cs| {
