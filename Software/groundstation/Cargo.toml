@@ -52,8 +52,9 @@ smoltcp = { version = "0.13.0", default-features = false, features = [
   "socket-udp",
 ] }
 
-shared = { path = "../shared" }
-
+esp-networking = { git = "https://github.com/Helios-Rocket/esp-networking.git" }
+postcard = { version = "1.2.0", default-features = false, features = ["heapless-v0_9"] }
+heapless = "0.9.4"
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
 [profile.dev]

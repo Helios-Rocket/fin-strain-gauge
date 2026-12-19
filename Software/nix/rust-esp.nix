@@ -13,14 +13,14 @@ let
 in
 stdenv.mkDerivation rec {
   pname = "rust-esp";
-  version = "1.97.0.0";
+  version = "1.100.0.0";
 
   src = fetchurl {
     url = "https://github.com/esp-rs/rust-build/releases/download/v${version}/rust-${version}-${platform}.tar.xz";
     sha256 = {
-      aarch64-linux = "sha256:dc6efa8906849608497c2ffb3d6a9466588835a79b5e8886c229de133640945c";
-      x86_64-linux = "sha256:a99bfee69221e9ff6d86388f6811ee688cd405e6a0400a3cd1784e8d463e9d99";
-      aarch64-darwin = "sha256:430fcbf54967e99d16debe48926a1df558ab8b67af3c060a658d25ce752bd790";
+      aarch64-linux = "sha256:1e237827c10d1307ba7f3c58362dfdb78e31066a8d247e864136439b80497559";
+      x86_64-linux = "sha256-Wp+tPi+ELdcnGeR+ONWNdt+44mB0xkEIPgLX9mo0Cgw=";
+      aarch64-darwin = "sha256:8f4f6b50d9988141e70eb709f1fe55566b885f1dd0ab90f4aff313410322c5b3";
     }.${stdenv.hostPlatform.system};
   };
 
@@ -30,7 +30,7 @@ stdenv.mkDerivation rec {
 
     rm $out/lib/rustlib/{components,install.log,manifest-*,rust-installer-version,uninstall.sh} || true
 
-    ${lib.optionalString stdenv.isLinux ''
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
       if [ -d $out/bin ]; then
         for file in $(find $out/bin -type f); do
           if isELF "$file"; then

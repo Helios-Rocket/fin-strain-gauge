@@ -8,18 +8,31 @@
 #![deny(clippy::large_stack_frames)]
 
 use core::fmt::Write;
+use core::intrinsics::copy;
 
 use alloc::format;
+use embedded_io::Read;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::main;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::usb_serial_jtag::UsbSerialJtag;
+use esp_networking::{FrontendCommand, FrontendResponse, Message};
 use esp_radio::esp_now::{BROADCAST_ADDRESS, PeerInfo};
 use esp_radio::wifi::{ControllerConfig, CountryInfo};
-use shared::remote_commands::{COMMANDS, REMOTE_HEADER};
+use heapless::index_map::FnvIndexMap;
+use log::info;
+use postcard::heapless_v0_9::to_vec;
+use postcard::{from_bytes, to_slice};
 
 extern crate alloc;
+
+#[derive(Debug)]
+struct HeliosPeer {
+    seq: u32,
+    last_ack: u32,
+    next_ack: u32,
+}
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
@@ -72,53 +85,79 @@ fn main() -> ! {
     let mut esp_now = interfaces.esp_now;
     esp_now.set_channel(11).unwrap();
 
-    let mut peer_addr = BROADCAST_ADDRESS;
-
     let mut uart_buf = [0_u8; 4096];
     let mut idx = 0;
+    let mut length = None;
+    let mut wifi_buf = [0_u8; 4096];
+
+    let mut peers = FnvIndexMap::<[u8; 6], HeliosPeer, 2>::new();
 
     loop {
-        while let Ok(d) = usb.read_byte() {
-            uart_buf[idx] = d;
-            idx += 1;
-            if idx != 0 && uart_buf[idx - 1] == b'\n' {
-                if let Some(cmd) = COMMANDS
-                    .iter()
-                    .find(|c| c.0 == str::from_utf8(&uart_buf[..idx - 1]).unwrap())
-                    .map(|c| c.1)
-                {
+        let Ok(n) = usb.read(&mut uart_buf[idx..]);
+        idx += n;
+        if length.is_none() && idx >= 4 {
+            length = Some(u32::from_le_bytes(uart_buf[0..4].try_into().unwrap()) as usize);
+        }
+        if let Some(len) = length
+            && idx >= len + 4
+        {
+            let cmd: FrontendCommand = from_bytes(&uart_buf[4..len + 4]).unwrap();
+
+            uart_buf.copy_within((len + 4)..idx, 0);
+            idx = 0;
+            length = None;
+
+            let (message_type, addr) = match cmd {
+                FrontendCommand::Send(message_type, addr) => (message_type, addr),
+                FrontendCommand::Broadcast(message_type) => (message_type, BROADCAST_ADDRESS),
+            };
+
+            let (seq, ack) = if let Some(p_info) = peers.get_mut(&addr) {
+                p_info.seq += 1;
+                (p_info.seq, p_info.last_ack)
+            } else {
+                (0, 0)
+            };
+
+            let data = to_slice(&Message::new(seq, ack, message_type), &mut wifi_buf).unwrap();
+            esp_now.send(&addr, data).unwrap().wait().unwrap();
+        }
+        if let Some(r) = esp_now.receive() {
+            if let Ok(resp) = from_bytes::<Message>(r.data()) {
+                if !esp_now.peer_exists(&r.info.src_address) {
                     esp_now
-                        .send(
-                            &peer_addr,
-                            [REMOTE_HEADER, &[cmd as u8]].concat().as_slice(),
-                        )
-                        .unwrap()
-                        .wait()
+                        .add_peer(PeerInfo {
+                            interface: esp_radio::esp_now::EspNowWifiInterface::Station,
+                            peer_address: r.info.src_address,
+                            lmk: None,
+                            channel: None,
+                            encrypt: false,
+                        })
                         .unwrap();
 
-                    loop {
-                        let r = esp_now.receive();
-                        if let Some(r) = r {
-                            if !esp_now.peer_exists(&r.info.src_address) {
-                                esp_now
-                                    .add_peer(PeerInfo {
-                                        interface: esp_radio::esp_now::EspNowWifiInterface::Station,
-                                        peer_address: r.info.src_address,
-                                        lmk: None,
-                                        channel: None,
-                                        encrypt: false,
-                                    })
-                                    .unwrap();
-                            }
-                            peer_addr = r.info.src_address;
-
-                            usb.write(r.data()).expect("write");
-
-                            break;
-                        }
-                    }
+                    peers
+                        .insert(
+                            r.info.src_address,
+                            HeliosPeer {
+                                seq: 0,
+                                last_ack: resp.ack,
+                                next_ack: resp.seq,
+                            },
+                        )
+                        .unwrap();
                 }
-                idx = 0;
+                let data = to_slice(
+                    &FrontendResponse::Resp(resp.ty, r.info.src_address),
+                    &mut wifi_buf,
+                )
+                .unwrap();
+
+                usb.write(
+                    [(data.len() as u32).to_le_bytes().as_slice(), data]
+                        .concat()
+                        .as_slice(),
+                )
+                .unwrap();
             }
         }
     }

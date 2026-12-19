@@ -9,11 +9,11 @@ let
 in
 stdenv.mkDerivation rec {
   pname = "rust-src-esp";
-  version = "1.97.0.0";
+  version = "1.100.0.0";
 
   src = fetchurl {
     url = "https://github.com/esp-rs/rust-build/releases/download/v${version}/rust-src-${version}.tar.xz";
-    sha256 = "sha256:568d688b9f8f332ec4d04657544fad23e99ce11e9e6cf5835979e68a28c68b73";
+    sha256 = "sha256-vsSi59kUwjc5H53aH1MJddkv2m+xWzx8zDBTyxFvnU4=";
   };
 
   installPhase = ''
@@ -22,7 +22,7 @@ stdenv.mkDerivation rec {
 
     rm $out/lib/rustlib/{components,install.log,manifest-*,rust-installer-version,uninstall.sh} || true
 
-    ${lib.optionalString stdenv.isLinux ''
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
       if [ -d $out/bin ]; then
         for file in $(find $out/bin -type f); do
           if isELF "$file"; then

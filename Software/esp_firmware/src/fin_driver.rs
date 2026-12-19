@@ -7,9 +7,9 @@ use esp_hal::{
     },
     pcnt::{
         channel::{CtrlMode, EdgeMode},
-        Pcnt,
+        Unit,
     },
-    peripherals::{GPIO_DEDICATED, PCNT},
+    peripherals::{GPIO_DEDICATED, PCNT, PCNT0_UNIT0, PCNT0_UNIT1, PCNT0_UNIT2, PCNT0_UNIT3},
     time::{Duration, Instant},
     uart::{self, RxError, TxError, Uart},
     Blocking,
@@ -60,7 +60,7 @@ pub struct Fins<'d> {
 
     uart: Option<Uart<'d, Blocking>>,
 
-    pcnt: Pcnt<'d>,
+    pcnts: [Unit<'d>; 4],
 
     delay: Delay,
 
@@ -72,7 +72,10 @@ impl<'d> Fins<'d> {
     pub fn new(
         uart: impl uart::Instance + 'd,
         dgpio: GPIO_DEDICATED<'d>,
-        pcnt: PCNT<'d>,
+        pcnt_u0: PCNT0_UNIT0<'d>,
+        pcnt_u1: PCNT0_UNIT1<'d>,
+        pcnt_u2: PCNT0_UNIT2<'d>,
+        pcnt_u3: PCNT0_UNIT3<'d>,
         fin0_rx: AnyPin<'d>,
         fin0_tx: AnyPin<'d>,
         fin1_rx: AnyPin<'d>,
@@ -113,7 +116,12 @@ impl<'d> Fins<'d> {
                 .ok_or(FinCommsError::NoUart)?,
             ),
 
-            pcnt: Pcnt::new(pcnt),
+            pcnts: [
+                Unit::new(pcnt_u0),
+                Unit::new(pcnt_u1),
+                Unit::new(pcnt_u2),
+                Unit::new(pcnt_u3),
+            ],
 
             delay: Delay::new(),
 
@@ -140,6 +148,10 @@ impl<'d> Fins<'d> {
             });
         }
         this.set_pcnt_ctrls(Level::Low);
+        this.pcnts[0].clear();
+        this.pcnts[1].clear();
+        this.pcnts[2].clear();
+        this.pcnts[3].clear();
 
         Ok((this, FinsIdle(())))
     }
@@ -173,10 +185,10 @@ impl<'d> Fins<'d> {
     }
 
     fn set_pcnt_ctrls(&mut self, level: Level) {
-        self.pcnt.unit0.channel0.set_ctrl_signal(level);
-        self.pcnt.unit1.channel0.set_ctrl_signal(level);
-        self.pcnt.unit2.channel0.set_ctrl_signal(level);
-        self.pcnt.unit3.channel0.set_ctrl_signal(level);
+        self.pcnts[0].channel0.set_ctrl_signal(level);
+        self.pcnts[1].channel0.set_ctrl_signal(level);
+        self.pcnts[2].channel0.set_ctrl_signal(level);
+        self.pcnts[3].channel0.set_ctrl_signal(level);
     }
 
     fn enable_synced(&mut self) -> FinsStarted {
@@ -197,8 +209,7 @@ impl<'d> Fins<'d> {
                     Output::new(
                         unsafe { p.tx.clone_unchecked() }, // SAFETY: The top of this function drops the two things that could be using the pin peripherals
                         Level::High,
-                        OutputConfig::default()
-                            .with_drive_strength(esp_hal::gpio::DriveStrength::_40mA),
+                        OutputConfig::default(), // .with_drive_strength(esp_hal::gpio::DriveStrength::_40mA),
                     ),
                     Input::new(unsafe { p.rx.clone_unchecked() }, InputConfig::default()),
                 )
@@ -216,10 +227,10 @@ impl<'d> Fins<'d> {
                 .with_pin(out3),
         );
 
-        self.pcnt.unit0.channel0.set_edge_signal(in0);
-        self.pcnt.unit1.channel0.set_edge_signal(in1);
-        self.pcnt.unit2.channel0.set_edge_signal(in2);
-        self.pcnt.unit3.channel0.set_edge_signal(in3);
+        self.pcnts[0].channel0.set_edge_signal(in0);
+        self.pcnts[1].channel0.set_edge_signal(in1);
+        self.pcnts[2].channel0.set_edge_signal(in2);
+        self.pcnts[3].channel0.set_edge_signal(in3);
 
         self.set_pcnt_ctrls(Level::High);
 
@@ -302,27 +313,48 @@ impl<'d> Fins<'d> {
 
     pub fn erase_fin_flashes(
         &mut self,
-        _: &FinsIdle,
+        selected_fins: [bool; 4],
     ) -> [Result<FinCommands, FinCommsError>; NUM_FINS] {
         info!("Erasing fin flashes");
 
         let mut errs = [Ok(FinCommands::Failure); NUM_FINS];
-        for i in 0..NUM_FINS {
-            info!("Fin {}", i);
-            self.select_fin(i);
-            errs[i] = self
-                .send_fin_cmd(FinCommands::EraseFlash)
-                .map(|(_, data)| FinCommands::try_from(data[3]).unwrap());
+        for i in 0..4 {
+            if selected_fins[i] {
+                info!("Fin {}", i);
+                self.select_fin(i);
+                errs[i] = self
+                    .send_fin_cmd(FinCommands::EraseFlash)
+                    .map(|(_, data)| FinCommands::try_from(data[3]).unwrap());
+                if errs[i] == Ok(FinCommands::Success) {
+                    self.clear_block_count(i);
+                }
+            }
         }
 
         errs
     }
 
     pub fn get_blocks_written(&self, fin_idx: usize) -> i16 {
-        self.pcnt.unit0.value()
+        match fin_idx {
+            0 => self.pcnts[0].value(),
+            1 => self.pcnts[1].value(),
+            2 => self.pcnts[2].value(),
+            3 => self.pcnts[3].value(),
+            _ => 0,
+        }
     }
 
-    pub fn get_fin_status(&mut self, _: &FinsIdle) -> [Result<[u8; 6], FinCommsError>; NUM_FINS] {
+    pub fn clear_block_count(&self, fin_idx: usize) {
+        match fin_idx {
+            0 => self.pcnts[0].clear(),
+            1 => self.pcnts[1].clear(),
+            2 => self.pcnts[2].clear(),
+            3 => self.pcnts[3].clear(),
+            _ => {}
+        }
+    }
+
+    pub fn get_fin_status(&mut self) -> [Result<[u8; 6], FinCommsError>; NUM_FINS] {
         info!("Getting fin statuses");
 
         let mut ret = [Ok([0; 6]); NUM_FINS];
@@ -336,8 +368,7 @@ impl<'d> Fins<'d> {
         ret
     }
 
-    pub fn stop_fins(&mut self, _: FinsStarted) -> FinsIdle {
+    pub fn stop_fins(&mut self) {
         self.synced_output.as_mut().unwrap().set_level(Level::High);
-        FinsIdle(())
     }
 }

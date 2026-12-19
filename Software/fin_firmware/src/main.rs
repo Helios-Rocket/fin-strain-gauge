@@ -182,6 +182,12 @@ unsafe fn main() -> ! {
     }
 
     setup_nvic!([(USART3, 2), (EXTI15_10, 1), (TIM16, 0)], cp);
+    dp.SYSCFG
+        .exticr4()
+        .modify(|_, w| unsafe { w.exti15().bits(0) });
+    dp.SYSCFG
+        .exticr1()
+        .modify(|_, w| unsafe { w.exti3().bits(1) });
     // Enable interrupt
     critical_section::with(|cs| {
         access_global!(UART, uart, cs);
@@ -256,7 +262,7 @@ unsafe fn main() -> ! {
     }
 
     loop {
-        let data = adc.read_adc_data().unwrap(); 
+        let data = adc.read_adc_data().unwrap();
         let t = timer.now().as_millis();
         println!("g1:{}:{}", t, data[1]);
         println!("g2:{}:{}", t, data[2]);

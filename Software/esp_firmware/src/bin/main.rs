@@ -11,22 +11,23 @@ use defmt::{error, info, warn};
 use esp_firmware::fin_driver::Fins;
 use esp_firmware::logging::Logger;
 use esp_firmware::lsm::Lsm;
+use esp_firmware::mpl::Mpl;
+use esp_firmware::now_ms;
 use esp_firmware::sd::{pins::PinsBuilder as SdPinsBuilder, SdHost};
-use esp_firmware::wifi::Wifi;
-// use esp_firmware::wifi::Wifi;
 use esp_hal::analog::adc::{Adc, AdcConfig};
 use esp_hal::clock::CpuClock;
+use esp_hal::delay::Delay;
 use esp_hal::gpio::{Level, Output, OutputConfig, Pin};
-use esp_hal::interrupt::software::SoftwareInterruptControl;
+use esp_hal::i2c::master::I2c;
 use esp_hal::spi::{
     master::{Config, Spi},
     Mode,
 };
-use esp_hal::time::Rate;
+use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::timer::timg::TimerGroup;
-use esp_hal::{main, ram};
+use esp_hal::{i2c, main, ram};
 use esp_radio::wifi::{self, WifiController};
-use fatfs::{FileSystem, FsOptions};
+use fatfs::{FileSystem, FsOptions, Write};
 use panic_rtt_target as _;
 use shared::remote_commands::{self, REMOTE_HEADER};
 use static_cell::StaticCell;
@@ -49,23 +50,36 @@ fn main() -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
     let mut p = esp_hal::init(config);
 
+    let mut led = Output::new(p.GPIO2, Level::Low, OutputConfig::default());
+
+    // let delay = Delay::new();
+
+    // loop {
+    //     delay.delay_millis(200);
+    //     info!("toggle");
+    //     led.toggle();
+    // }
+
+    // let mut led = Output::new(p.GPIO2, Level::Low, OutputConfig::default());
+    // let mut led2 = Output::new(p.GPIO2, Level::Low, OutputConfig::default());
+
     let (mut fin_controller, fins_idle) = Fins::new(
         p.UART1,
         p.GPIO_DEDICATED,
-        p.PCNT,
+        p.PCNT0_UNIT0,
+        p.PCNT0_UNIT1,
+        p.PCNT0_UNIT2,
+        p.PCNT0_UNIT3,
         p.GPIO4.degrade(),
         p.GPIO5.degrade(),
         p.GPIO6.degrade(),
         p.GPIO7.degrade(),
         p.GPIO15.degrade(),
         p.GPIO16.degrade(),
-        p.GPIO40.degrade(),
-        p.GPIO39.degrade(),
+        p.GPIO18.degrade(),
+        p.GPIO8.degrade(),
     )
     .expect("Failed to setup fins");
-
-    let mut fins_idle = Some(fins_idle);
-    let mut fins_started = None;
 
     let spi = Spi::new(
         p.SPI2,
@@ -74,11 +88,31 @@ fn main() -> ! {
             .with_mode(Mode::_0),
     )
     .unwrap()
-    .with_sck(p.GPIO18)
+    .with_sck(p.GPIO38)
     .with_mosi(p.GPIO37)
     .with_miso(p.GPIO36);
+    // .with_cs(p.GPIO39);
 
-    let mut lsm = Lsm::new(spi, p.GPIO8);
+    let i2c = I2c::new(
+        p.I2C0,
+        i2c::master::Config::default().with_frequency(Rate::from_khz(100)),
+    )
+    .unwrap()
+    .with_scl(p.GPIO40)
+    .with_sda(p.GPIO41);
+
+    let mut lsm = Lsm::new(spi, p.GPIO39);
+    let mut mpl = Mpl::new(i2c);
+
+    // let delay = Delay::new();
+    // let mut buf = [0u8; 1];
+
+    // loop {
+    //     delay.delay_millis(500);
+    //     led.toggle();
+    //     mpl.read_register(0x0c, &mut buf);
+    //     info!("{:x}", buf[0]);
+    // }
     let mut sd = SdHost::new(
         &p.SYSTEM,
         p.SDHOST,
@@ -92,12 +126,12 @@ fn main() -> ! {
             .build(),
     );
 
-    let mut adc1_config = AdcConfig::new();
-    let mut adc1_pin1 = adc1_config.enable_pin(p.GPIO1, esp_hal::analog::adc::Attenuation::_0dB);
-    let mut adc1_pin2 = adc1_config.enable_pin(p.GPIO2, esp_hal::analog::adc::Attenuation::_0dB);
-    let mut adc1 = Adc::new(p.ADC1, adc1_config);
-    let mut remote_start1_en = Output::new(p.GPIO9, Level::High, OutputConfig::default());
-    let mut remote_start2_en = Output::new(p.GPIO10, Level::High, OutputConfig::default());
+    // let mut adc1_config = AdcConfig::new();
+    // let mut adc1_pin1 = adc1_config.enable_pin(p.GPIO1, esp_hal::analog::adc::Attenuation::_0dB);
+    // let mut adc1_pin2 = adc1_config.enable_pin(p.GPIO2, esp_hal::analog::adc::Attenuation::_0dB);
+    // let mut adc1 = Adc::new(p.ADC1, adc1_config);
+    // let mut remote_start1_en = Output::new(p.GPIO9, Level::High, OutputConfig::default());
+    // let mut remote_start2_en = Output::new(p.GPIO10, Level::High, OutputConfig::default());
 
     let has_sd = match sd.init() {
         Ok(_) => true,
@@ -148,93 +182,96 @@ fn main() -> ! {
     }
 
     let timg0 = TimerGroup::new(p.TIMG0);
-    let sw_int = SoftwareInterruptControl::new(p.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_int.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
 
     let wifi_controller = WifiController::new(
         p.WIFI,
         wifi::ControllerConfig::default().with_country_info(*b"US"),
     )
     .expect("init wifi");
-    let mut wifi = Wifi::new(&wifi_controller);
+    let esp_now = wifi_controller.esp_now();
+    // let mut wifi = Wifi::new(&wifi_controller);
 
-    // let mut lsm_last_read = Instant::now();
+    let mut lsm_last_read = Instant::now();
     // let mut last_fin_comms = Instant::now();
     // let mut wifi_last_send = Instant::now();
 
     let mut wifi_buf = [0u8; 256];
 
-    loop {
-        let n = wifi.receive_data(&mut wifi_buf);
-        if n > 0 {
-            if n > REMOTE_HEADER.len() && &wifi_buf[0..REMOTE_HEADER.len()] == REMOTE_HEADER {
-                use remote_commands::Command;
-                if let Ok(cmd) = Command::try_from(wifi_buf[REMOTE_HEADER.len()]) {
-                    let resp = match cmd {
-                        Command::EraseFinFlashes => {
-                            if let Some(idle) = fins_idle.as_ref() {
-                                &format!("{:?}", fin_controller.erase_fin_flashes(idle))
-                            } else {
-                                "Not erasing fins: must be idle (stopped) first"
-                            }
-                        }
-                        Command::ArmFins => {
-                            if let Some(idle) = fins_idle.take() {
-                                let (started, errs) = fin_controller.start_fins(idle);
-                                fins_started = Some(started);
-                                &format!("{:?}", errs)
-                            } else {
-                                "Not starting fins: must be idle (stopped) first"
-                            }
-                        }
-                        Command::DisarmFins => {
-                            if let Some(started) = fins_started.take() {
-                                fins_idle = Some(fin_controller.stop_fins(started));
-                                "Ok"
-                            } else {
-                                "Not stopping fins: must be started first"
-                            }
-                        }
-                        Command::FinStatus => {
-                            if let Some(idle) = fins_idle.as_ref() {
-                                &format!(
-                                    "{} {:?}",
-                                    fin_controller.get_blocks_written(0),
-                                    fin_controller.get_fin_status(idle)
-                                )
-                            } else {
-                                "Not querying fins: must be idle (stopped) first"
-                            }
-                        }
-                        _ => "Unimplemented",
-                    };
+    led.set_high();
 
-                    wifi.send_response(resp.as_bytes());
-                } else {
-                    // TODO: actually handle this with nested enums or smth
-                    warn!("Got remote command, but it is not intended for us");
-                }
-            } else {
-                warn!("Got wifi data, but it is not a remote command");
-            }
-        }
+    loop {
+        // let n = wifi.receive_data(&mut wifi_buf);
+        // if n > 0 {
+        //     if n > REMOTE_HEADER.len() && &wifi_buf[0..REMOTE_HEADER.len()] == REMOTE_HEADER {
+        //         use remote_commands::Command;
+        //         if let Ok(cmd) = Command::try_from(wifi_buf[REMOTE_HEADER.len()]) {
+        //             let resp = match cmd {
+        //                 Command::EraseFinFlashes => {
+        //                     if let Some(idle) = fins_idle.as_ref() {
+        //                         &format!("{:?}", fin_controller.erase_fin_flashes(idle))
+        //                     } else {
+        //                         "Not erasing fins: must be idle (stopped) first"
+        //                     }
+        //                 }
+        //                 Command::ArmFins => {
+        //                     if let Some(idle) = fins_idle.take() {
+        //                         let (started, errs) = fin_controller.start_fins(idle);
+        //                         fins_started = Some(started);
+        //                         &format!("{:?}", errs)
+        //                     } else {
+        //                         "Not starting fins: must be idle (stopped) first"
+        //                     }
+        //                 }
+        //                 Command::DisarmFins => {
+        //                     if let Some(started) = fins_started.take() {
+        //                         fins_idle = Some(fin_controller.stop_fins(started));
+        //                         "Ok"
+        //                     } else {
+        //                         "Not stopping fins: must be started first"
+        //                     }
+        //                 }
+        //                 Command::FinStatus => {
+        //                     if let Some(idle) = fins_idle.as_ref() {
+        //                         &format!(
+        //                             "{} {:?}",
+        //                             fin_controller.get_blocks_written(0),
+        //                             fin_controller.get_fin_status(idle)
+        //                         )
+        //                     } else {
+        //                         "Not querying fins: must be idle (stopped) first"
+        //                     }
+        //                 }
+        //                 _ => "Unimplemented",
+        //             };
+
+        //             wifi.send_response(resp.as_bytes());
+        //         } else {
+        //             // TODO: actually handle this with nested enums or smth
+        //             warn!("Got remote command, but it is not intended for us");
+        //         }
+        //     } else {
+        //         warn!("Got wifi data, but it is not a remote command");
+        //     }
+        // }
 
         // wifi.receive_data();
         // if wifi_last_send.elapsed() >= Duration::from_secs(1) {
         //     wifi_last_send = Instant::now();
         //     wifi.send_data();
         // }
-        // if lsm_last_read.elapsed() >= Duration::from_millis(250) {
-        //     logger.info(format_args!("log lsm"));
-        //     lsm_last_read = Instant::now();
-        //     if let Some(f) = lsm_log_file.as_mut() {
-        //         #[allow(unused_must_use)]
-        //         f.write(format!("{},{:?}\n", now_ms!(), lsm.read_lsm().1).as_bytes());
+        if lsm_last_read.elapsed() >= Duration::from_millis(250) {
+            // logger.info(format_args!("log lsm"));
+            lsm_last_read = Instant::now();
+            // if let Some(f) = lsm_log_file.as_mut() {
+            // #[allow(unused_must_use)]
+            info!("{} {:?}\n", now_ms!(), lsm.read_lsm().1);
+            led.toggle();
 
-        //         #[allow(unused_must_use)]
-        //         f.flush();
-        //     }
-        // }
+            // #[allow(unused_must_use)]
+            // f.flush();
+            // }
+        }
 
         // info!(
         //     "Remote Start 1: Pin Level: {}, Current: {}",

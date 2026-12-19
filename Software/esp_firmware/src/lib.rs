@@ -4,7 +4,6 @@ pub mod logging;
 pub mod lsm;
 pub mod mpl;
 pub mod sd;
-pub mod wifi;
 
 #[macro_export]
 macro_rules! now_ms {

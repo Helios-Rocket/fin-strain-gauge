@@ -1,4 +1,4 @@
-use defmt::Format;
+use defmt::{warn, Format};
 use esp_hal::{
     gpio::{Level, Output, OutputConfig, OutputPin},
     spi::master::Spi,
@@ -9,11 +9,12 @@ const CTRL1_XL_ADDR: u8 = 0x10;
 const CTRL2_G_ADDR: u8 = 0x11;
 const OUT_REG_START_ADDR: u8 = 0x22;
 const STATUS_REG_ADDR: u8 = 0x1E;
+const WHO_AM_I_ADDR: u8 = 0x0F;
 
 const XL_FS_32G: u8 = 0b01;
 #[allow(non_upper_case_globals)]
 const XL_ODR_166kHZ: u8 = 0b1000;
-const G_FS_32G: u8 = 0b11;
+const G_FS_2000DPS: u8 = 0b11;
 #[allow(non_upper_case_globals)]
 const G_ODR_166kHZ: u8 = 0b1000;
 
@@ -52,8 +53,17 @@ impl<'a> Lsm<'a> {
             cs: Output::new(cs_pin, Level::High, OutputConfig::default()),
         };
 
+        let mut who_am_i = [0u8; 1];
+        this.read_register(WHO_AM_I_ADDR, &mut who_am_i);
+        if who_am_i[0] != 0x6c {
+            warn!(
+                "Failed to initialize LSM6DSO32 (who_am_i = {:x})",
+                who_am_i[0]
+            );
+        }
+
         this.write_register(CTRL1_XL_ADDR, XL_ODR_166kHZ << 4 | XL_FS_32G << 2);
-        this.write_register(CTRL2_G_ADDR, G_ODR_166kHZ << 4 | G_FS_32G << 2);
+        this.write_register(CTRL2_G_ADDR, G_ODR_166kHZ << 4 | G_FS_2000DPS << 2);
 
         this
     }
@@ -62,7 +72,7 @@ impl<'a> Lsm<'a> {
         let command: u8 = 1 << 7 | addr;
         self.cs.set_low();
 
-        self.spi.write(&mut [command]).unwrap();
+        self.spi.write(&[command]).unwrap();
         self.spi.read(buf).unwrap();
 
         self.cs.set_high();
