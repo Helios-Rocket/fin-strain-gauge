@@ -62,8 +62,17 @@ impl StateHandler {
             0
         };
 
-        let recording_start = if rx.is_low() { Some(timer.now()) } else { None };
-        let state = if rx.is_low() {
+        let curr_time = timer.now().as_millis(); 
+        let mut rx_low_count = 0; 
+        while(timer.now().as_millis() - curr_time < 500){
+            if rx.is_low(){
+                rx_low_count = rx_low_count + 1; 
+            }
+        }
+
+        let recording_start = if rx_low_count > 30000000 { Some(timer.now()) } else { None };
+    
+        let state = if rx_low_count > 30000000 {
             FinState::RecordData
         } else {
             FinState::WaitForCommand
@@ -172,7 +181,7 @@ impl StateHandler {
     }
 
     pub fn handle_record_data(&mut self) -> Option<FinState> {
-        //info!("Entered Record Data Handler");
+        info!("Entered Record Data Handler");
         //TODO: Does this if statement need to be here if wait for pulse sets the interrupt for rising edge?
         if PULSE_READY.swap(false, Ordering::AcqRel) {
             return Some(FinState::StopRecord);

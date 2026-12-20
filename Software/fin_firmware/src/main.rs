@@ -100,7 +100,7 @@ unsafe fn main() -> ! {
     clock_cfg.setup().unwrap();
 
     // FIXME: temporary and only for debugging
-    //hal::debug_workaround();
+    hal::debug_workaround();
 
     let ahb_freq = clock_cfg.apb1();
     // info!("{}", ahb_freq);
@@ -185,8 +185,8 @@ unsafe fn main() -> ! {
     );
 
     info!("Starting Flight routine");
-    info!("Erasing the Flash");
-    handler.handle_erase_flash();
+    //info!("Erasing the Flash");
+    // handler.handle_erase_flash();
 
     led.set_high();
 
@@ -325,7 +325,7 @@ fn USART3() {
             }
         }
     });
-    info!("wah");
+    info!("UART Interrupt Entered");
 }
 
 // This is the TIM16 and TIM1 interrupt (we are using TIM1), the pac just calls it TIM16 for some reason
