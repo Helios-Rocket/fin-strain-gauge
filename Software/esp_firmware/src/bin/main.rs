@@ -6,6 +6,8 @@
     holding buffers for the duration of a data transfer."
 )]
 
+use core::fmt::Write as CWrite;
+
 use alloc::format;
 use defmt::{error, info, warn};
 use esp_firmware::fin_driver::Fins;
@@ -25,10 +27,14 @@ use esp_hal::spi::{
 };
 use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::timer::timg::TimerGroup;
+use esp_hal::uart::{self, Uart};
 use esp_hal::{i2c, main, ram};
+use esp_networking::{CommandResponse, Message, MessageType, RemoteCommand};
+use esp_radio::esp_now::PeerInfo;
 use esp_radio::wifi::{self, WifiController};
 use fatfs::{FileSystem, FsOptions, Write};
 use panic_rtt_target as _;
+use postcard::{from_bytes, to_slice};
 use shared::remote_commands::{self, REMOTE_HEADER};
 use static_cell::StaticCell;
 
@@ -63,7 +69,7 @@ fn main() -> ! {
     // let mut led = Output::new(p.GPIO2, Level::Low, OutputConfig::default());
     // let mut led2 = Output::new(p.GPIO2, Level::Low, OutputConfig::default());
 
-    let (mut fin_controller, fins_idle) = Fins::new(
+    let mut fin_controller = Fins::new(
         p.UART1,
         p.GPIO_DEDICATED,
         p.PCNT0_UNIT0,
@@ -102,7 +108,7 @@ fn main() -> ! {
     .with_sda(p.GPIO41);
 
     let mut lsm = Lsm::new(spi, p.GPIO39);
-    let mut mpl = Mpl::new(i2c);
+    // let mut mpl = Mpl::new(i2c);
 
     // let delay = Delay::new();
     // let mut buf = [0u8; 1];
@@ -189,18 +195,85 @@ fn main() -> ! {
         wifi::ControllerConfig::default().with_country_info(*b"US"),
     )
     .expect("init wifi");
-    let esp_now = wifi_controller.esp_now();
+    let mut esp_now = wifi_controller.esp_now();
+    esp_now.set_channel(11).unwrap();
     // let mut wifi = Wifi::new(&wifi_controller);
 
     let mut lsm_last_read = Instant::now();
     // let mut last_fin_comms = Instant::now();
     // let mut wifi_last_send = Instant::now();
 
-    let mut wifi_buf = [0u8; 256];
-
     led.set_high();
+    let mut seq = 1;
+    let mut wifi_buf = [0_u8; 4096];
 
     loop {
+        if let Some(r) = esp_now.receive() {
+            match from_bytes::<Message>(r.data()) {
+                Ok(message) => {
+                    if !esp_now.peer_exists(&r.info.src_address) {
+                        esp_now
+                            .add_peer(PeerInfo {
+                                interface: esp_radio::esp_now::EspNowWifiInterface::Station,
+                                peer_address: r.info.src_address,
+                                lmk: None,
+                                channel: None,
+                                encrypt: false,
+                            })
+                            .unwrap();
+                    }
+
+                    if let Some((resp, addr)) = match message.ty {
+                        esp_networking::MessageType::Rollcall => Some((
+                            Message::new(seq, message.seq, MessageType::Join(*b"FIN")),
+                            r.info.src_address,
+                        )),
+                        esp_networking::MessageType::Command(remote_command) => {
+                            if let RemoteCommand::FinCommand(cmd, fins) = remote_command {
+                                match cmd {
+                                    esp_networking::FinCommand::EraseFinFlashes => {
+                                        fin_controller.erase_fin_flashes(fins);
+                                    }
+                                    esp_networking::FinCommand::ArmFins => {
+                                        fin_controller.start_fins();
+                                    }
+                                    esp_networking::FinCommand::DisarmFins => {
+                                        fin_controller.stop_fins();
+                                    }
+                                    esp_networking::FinCommand::FinStatus => {
+                                        info!("{:?}", fin_controller.get_fin_status());
+                                    }
+                                }
+                                Some((
+                                    Message::new(
+                                        seq,
+                                        message.seq,
+                                        MessageType::Command(RemoteCommand::FinResponse(
+                                            [Some(CommandResponse::Ok); 4],
+                                        )),
+                                    ),
+                                    r.info.src_address,
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                        esp_networking::MessageType::Forward { inner, from, to } => {
+                            unimplemented!()
+                        }
+                        _ => None,
+                    } {
+                        seq += 1;
+                        let data = to_slice(&resp, &mut wifi_buf).unwrap();
+
+                        esp_now.send(&addr, data).unwrap().wait().unwrap();
+                    }
+                }
+                Err(e) => {
+                    defmt::warn!("Failed to deserialize: {:?} ({:?})", r.data(), e);
+                }
+            }
+        }
         // let n = wifi.receive_data(&mut wifi_buf);
         // if n > 0 {
         //     if n > REMOTE_HEADER.len() && &wifi_buf[0..REMOTE_HEADER.len()] == REMOTE_HEADER {
@@ -265,7 +338,7 @@ fn main() -> ! {
             lsm_last_read = Instant::now();
             // if let Some(f) = lsm_log_file.as_mut() {
             // #[allow(unused_must_use)]
-            info!("{} {:?}\n", now_ms!(), lsm.read_lsm().1);
+            // info!("{} {:?}\n", now_ms!(), lsm.read_lsm().1);
             led.toggle();
 
             // #[allow(unused_must_use)]

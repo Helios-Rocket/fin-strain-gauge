@@ -17,10 +17,7 @@ use esp_hal::{
 use num_enum::TryFromPrimitiveError;
 use shared::fin_commands::FinCommands;
 
-const NUM_FINS: usize = 1;
-
-pub struct FinsIdle(());
-pub struct FinsStarted(());
+const NUM_FINS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, defmt::Format, Debug)]
 pub enum FinCommsError {
@@ -84,7 +81,7 @@ impl<'d> Fins<'d> {
         fin2_tx: AnyPin<'d>,
         fin3_rx: AnyPin<'d>,
         fin3_tx: AnyPin<'d>,
-    ) -> Result<(Self, FinsIdle), FinCommsError> {
+    ) -> Result<Self, FinCommsError> {
         let mut this = Self {
             raw_pins: [
                 FinPins {
@@ -153,7 +150,7 @@ impl<'d> Fins<'d> {
         this.pcnts[2].clear();
         this.pcnts[3].clear();
 
-        Ok((this, FinsIdle(())))
+        Ok(this)
     }
 
     // SAFETY NOTE: the following functions use `clone_unchecked` in a bunch of places because the compiler cannot know that there is only one copy of each peripheral in use, due to the dynamic nature of this code.
@@ -191,7 +188,7 @@ impl<'d> Fins<'d> {
         self.pcnts[3].channel0.set_ctrl_signal(level);
     }
 
-    fn enable_synced(&mut self) -> FinsStarted {
+    fn enable_synced(&mut self) {
         // Drops any pin peripherals used for uart.
         let u = self
             .uart
@@ -233,8 +230,6 @@ impl<'d> Fins<'d> {
         self.pcnts[3].channel0.set_edge_signal(in3);
 
         self.set_pcnt_ctrls(Level::High);
-
-        FinsStarted(())
     }
 
     fn send_fin_cmd(&mut self, cmd: FinCommands) -> Result<(usize, [u8; 64]), FinCommsError> {
@@ -286,10 +281,7 @@ impl<'d> Fins<'d> {
         Ok((i, resp))
     }
 
-    pub fn start_fins(
-        &mut self,
-        _: FinsIdle,
-    ) -> (FinsStarted, [Result<FinCommands, FinCommsError>; NUM_FINS]) {
+    pub fn start_fins(&mut self) -> [Result<FinCommands, FinCommsError>; NUM_FINS] {
         info!("Starting fins");
 
         let mut errs = [Ok(FinCommands::Failure); NUM_FINS];
@@ -302,13 +294,13 @@ impl<'d> Fins<'d> {
                 .map(|(_, data)| FinCommands::try_from(data[3]).unwrap());
         }
 
-        let started = self.enable_synced();
+        self.enable_synced();
 
         self.delay.delay_millis(10);
 
         self.synced_output.as_mut().unwrap().set_level(Level::Low);
 
-        (started, errs)
+        errs
     }
 
     pub fn erase_fin_flashes(

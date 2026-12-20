@@ -828,7 +828,7 @@ dependencies = [
 [[package]]
 name = "esp-networking"
 version = "0.1.0"
-source = "git+https://github.com/Helios-Rocket/esp-networking#54784467938298a62b165ae0db4cfb812fc4e813"
+source = "git+https://github.com/Helios-Rocket/esp-networking#e457f29960b1cc7ee4c9676de164a69fd843c377"
 dependencies = [
  "monostate",
  "postcard",
@@ -1215,6 +1215,7 @@ dependencies = [
  "mbr-nostd",
  "num_enum",
  "panic-rtt-target",
+ "postcard",
  "rtt-target",
  "shared",
  "static_cell",
@@ -1660,6 +1661,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
  "cobs",
+ "defmt 1.2.0",
  "serde",
 ]
 
